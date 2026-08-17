@@ -13,3 +13,6 @@
 
 pub mod aob;
 pub mod igt_fix;
+
+#[cfg(windows)]
+mod hook;
