@@ -223,7 +223,10 @@ unsafe extern "win64" fn increment_igt(registers: *mut Registers, _: usize) {
     if slot != 0 {
         // SAFETY: slot points into eldenring.exe's data section, mapped for
         // the process lifetime; the instance pointer it holds is null until
-        // the game creates CSMenuManImp.
+        // the game creates CSMenuManImp. The two field reads below rely on the same
+        // invariant: once inst is non-null it points at the live CSMenuManImp singleton
+        // whose SCREEN_STATE_OFFSET and BLACKSCREEN_FLAGS_OFFSET fields are valid for
+        // the version-gated layout.
         let inst = *(slot as *const usize);
         if inst != 0 {
             let state = *((inst + SCREEN_STATE_OFFSET) as *const i32);
@@ -257,6 +260,9 @@ fn compute_install() -> InstallOutcome {
     };
     // SAFETY: base/size come from GetModuleInformation; the OS keeps the
     // image mapped for the process lifetime, so the range is valid for reads.
+    // Although the slice spans the whole SizeOfImage (including mutable sections),
+    // the scan restricts itself to executable_section_ranges (immutable .text),
+    // so the bytes actually read are confined to code that does not change at runtime.
     let mem = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
     // Scan only executable sections (avoids stray pattern hits in data). If
     // the PE headers do not parse, fall back to the whole image so we never
