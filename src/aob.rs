@@ -12,7 +12,7 @@ fn matches_at(haystack: &[u8], offset: usize, pattern: &[PatternByte]) -> bool {
     pattern
         .iter()
         .enumerate()
-        .all(|(j, p)| p.map_or(true, |b| haystack[offset + j] == b))
+        .all(|(j, p)| p.is_none_or(|b| haystack[offset + j] == b))
 }
 
 /// Index of the first place `pattern` matches in `haystack`, or `None`.
@@ -228,7 +228,9 @@ pub fn resolve_rip_relative(
     let d = instr_off.checked_add(disp_off)?;
     let bytes = image.get(d..d + 4)?;
     let disp = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as i64;
-    let target = (instr_off as i64).checked_add(instr_len as i64)?.checked_add(disp)?;
+    let target = (instr_off as i64)
+        .checked_add(instr_len as i64)?
+        .checked_add(disp)?;
     if target < 0 || target as usize >= image.len() {
         return None;
     }
@@ -418,7 +420,12 @@ mod tests {
         assert_eq!(off, 0x10);
         // Slot = 0x10 (instruction start) + 7 (instruction length) + 0x100.
         assert_eq!(
-            resolve_rip_relative(&img, off, CS_MENU_MAN_IMP_DISP_OFF, CS_MENU_MAN_IMP_INSTR_LEN),
+            resolve_rip_relative(
+                &img,
+                off,
+                CS_MENU_MAN_IMP_DISP_OFF,
+                CS_MENU_MAN_IMP_INSTR_LEN
+            ),
             Some(0x117)
         );
     }

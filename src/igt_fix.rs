@@ -22,6 +22,12 @@ pub struct IgtFix {
     buffer: f32,
 }
 
+impl Default for IgtFix {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IgtFix {
     /// `const` so the hook can own one in a `static Mutex`.
     pub const fn new() -> Self {

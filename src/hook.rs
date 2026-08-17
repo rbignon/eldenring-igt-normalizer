@@ -15,12 +15,12 @@ use std::sync::{Mutex, OnceLock};
 
 use ilhook::x64::{CallbackOption, HookFlags, HookType, Hooker, Registers};
 use windows::core::{w, PCWSTR};
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
-use windows::Win32::System::ProcessStatus::{GetModuleInformation, MODULEINFO};
-use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::ProcessStatus::{GetModuleInformation, MODULEINFO};
+use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::aob::{
     executable_section_ranges, find_unique_in_regions, resolve_rip_relative,
@@ -168,9 +168,12 @@ fn arm_freeze(mem: &[u8], regions: &[(usize, usize)], base: usize) -> FreezeOutc
         Err(0) => return FreezeOutcome::NotFound,
         Err(_) => return FreezeOutcome::Ambiguous,
     };
-    let Some(slot_rva) =
-        resolve_rip_relative(mem, off, CS_MENU_MAN_IMP_DISP_OFF, CS_MENU_MAN_IMP_INSTR_LEN)
-    else {
+    let Some(slot_rva) = resolve_rip_relative(
+        mem,
+        off,
+        CS_MENU_MAN_IMP_DISP_OFF,
+        CS_MENU_MAN_IMP_INSTR_LEN,
+    ) else {
         return FreezeOutcome::NotFound;
     };
     let slot = base + slot_rva;
