@@ -7,6 +7,14 @@ truncation bias and freezes the timer during blackscreen loading fades.
 Built for community races and challenge runs ranked by IGT, where hardware
 should not be part of the result.
 
+This mod is a port of [SoulSplitter](https://github.com/FrankvdStam/SoulSplitter)'s
+IGT handling (GPLv3), repackaged as a standalone Elden Ring DLL. FrankvdStam's
+[IGT in Souls games explained](https://github.com/FrankvdStam/SoulSplitter/wiki/IGT-in-soulsgames-explained)
+is the canonical writeup of the framerate-truncation problem corrected here;
+the two sections below restate it for Elden Ring specifically. See
+[Attribution and license](#attribution-and-license) for what is ported and how
+the licenses fit.
+
 ## The two biases
 
 **Framerate truncation.** Elden Ring increments its in-game timer once per
@@ -158,6 +166,9 @@ land there first (`SoulMemory/EldenRing/EldenRing.cs` for the locator,
 
 The truncation-fix accumulator, the increment-site pattern, the CSMenuManImp
 locator, and the blackscreen-fade condition are ported from
-[SoulSplitter](https://github.com/FrankvdStam/SoulSplitter) (GPLv3). This
-project is licensed AGPL-3.0 (see `LICENSE`); GPLv3 code is compatible with
-it under GPLv3 section 13.
+[SoulSplitter](https://github.com/FrankvdStam/SoulSplitter) (GPLv3); the
+reasoning behind them is documented in FrankvdStam's
+[IGT in Souls games explained](https://github.com/FrankvdStam/SoulSplitter/wiki/IGT-in-soulsgames-explained).
+This project only repackages that work as a standalone DLL and restricts it to
+the race-fairness use case. It is licensed AGPL-3.0 (see `LICENSE`); GPLv3 code
+is compatible with it under GPLv3 section 13.
