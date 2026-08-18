@@ -316,16 +316,30 @@ unsafe extern "win64" fn increment_igt(registers: *mut Registers, _: usize) {
 /// wrote, [`YIELD`] is set and the callback passes through, so that tool's
 /// correction is the single source of truth. It is self-healing: if the tool
 /// is later removed and our detour is restored, the flag clears and our
-/// correction resumes. `log_first_yield` is invoked once, on the first
-/// transition into yielding, for observability. Never returns; the entry
-/// layer runs it on a dedicated low-rate polling thread.
-pub fn watch_and_yield<F: Fn(&str)>(addr: usize, log_first_yield: F) {
+/// correction resumes.
+///
+/// `log` is invoked (with no per-frame frequency; only on state changes) so a
+/// reader of the log can tell what happened: once when `soulmods.dll` is first
+/// seen loaded, and on every yield/resume transition. That is the difference
+/// between "SoulSplitter connected but did not hook" and "SoulSplitter never
+/// injected" (e.g. a reader-only LiveSplit setup, where nothing stacks and our
+/// correction stays active). Never returns; the entry layer runs it on a
+/// dedicated low-rate polling thread.
+pub fn watch_and_yield<F: Fn(&str)>(addr: usize, log: F) {
     let baseline = DETOUR_SIG
         .lock()
         .map(|g| *g)
         .unwrap_or([0u8; DETOUR_SIG_LEN]);
-    let mut logged = false;
+    let mut prev_stacked = false;
+    let mut soulmods_logged = false;
     loop {
+        // Diagnostic, separate from the yield decision: note when soulmods
+        // first appears, so the log distinguishes "connected but did not stack"
+        // from "never connected".
+        if !soulmods_logged && soulmods_present() {
+            log("SoulSplitter (soulmods.dll) detected in the game process");
+            soulmods_logged = true;
+        }
         // SAFETY: addr is our hook site inside the mapped image; this reads
         // DETOUR_SIG_LEN bytes of mapped executable memory (align 1). Volatile
         // because another tool can rewrite these bytes outside the abstract
@@ -333,12 +347,13 @@ pub fn watch_and_yield<F: Fn(&str)>(addr: usize, log_first_yield: F) {
         let current = unsafe { std::ptr::read_volatile(addr as *const [u8; DETOUR_SIG_LEN]) };
         let stacked = current != baseline;
         YIELD.store(stacked, Ordering::Relaxed);
-        if stacked && !logged {
-            log_first_yield(
-                "another IGT hook detected at the site (SoulSplitter/soulmods?); \
-                 yielding to it until it is gone",
-            );
-            logged = true;
+        if stacked != prev_stacked {
+            log(if stacked {
+                "another IGT hook stacked on the site; yielding to it until it is gone"
+            } else {
+                "hook site restored to ours; resuming IGT correction"
+            });
+            prev_stacked = stacked;
         }
         std::thread::sleep(Duration::from_secs(2));
     }

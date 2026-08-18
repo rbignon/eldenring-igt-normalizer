@@ -116,8 +116,10 @@ Every failure degrades gracefully rather than blocking the game:
 | `CSMenuManImp locator matched more than once ...` | Ambiguous locator | Same as above |
 | `game file version X.Y predates the 2.2 layout ...` | Pre-DLC build | Truncation fix only |
 | `could not read the game's file version ...` | VERSIONINFO unreadable | Truncation fix only |
-| `SoulSplitter (soulmods) already present; yielding ...` | SoulSplitter was running before the game loaded | IgtNormalizer does not hook; soulmods corrects IGT |
-| `another IGT hook detected at the site ...; yielding ...` | SoulSplitter connected after the game started | IgtNormalizer switches to pass-through; soulmods corrects IGT (auto-resumes if it leaves) |
+| `SoulSplitter (soulmods) already present; yielding ...` | soulmods was already injected when the game loaded (rare; it is normally injected after launch) | IgtNormalizer does not hook; soulmods corrects IGT |
+| `SoulSplitter (soulmods.dll) detected in the game process` | SoulSplitter connected and injected soulmods (diagnostic; logged once) | Informational; a yield line follows if it stacks on our site |
+| `another IGT hook stacked on the site; yielding ...` | soulmods stacked its detour after the game started | IgtNormalizer switches to pass-through; soulmods corrects IGT |
+| `hook site restored to ours; resuming IGT correction` | soulmods was removed (SoulSplitter disconnected) and our detour is intact again | IgtNormalizer resumes correcting IGT |
 
 The freeze's version gate is open-ended upward: on a future game patch the
 freeze stays armed. If a patch ever moves the screen-state field, the freeze
