@@ -10,8 +10,9 @@
 //! blackscreen freeze.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use ilhook::x64::{CallbackOption, HookFlags, HookType, Hooker, Registers};
 use windows::core::{w, PCWSTR};
@@ -44,6 +45,11 @@ pub enum HookOutcome {
     ModuleInfoFailed,
     /// ilhook failed to install; carries the formatted error.
     HookFailed(String),
+    /// Another IGT tool (SoulSplitter's soulmods) was already loaded when we
+    /// started, so we did not hook: its correction is the single source. This
+    /// covers the reverse of the usual order (LiveSplit connected before the
+    /// game loaded); the runtime watchdog covers the usual order.
+    YieldedAtStartup,
 }
 
 /// Blackscreen-freeze half of an install attempt.
@@ -61,6 +67,9 @@ pub enum FreezeOutcome {
     VersionUnreadable,
     /// Could not query the `eldenring.exe` module.
     ModuleInfoFailed,
+    /// Not armed because another IGT tool (soulmods) was present at startup;
+    /// the callback that drives the freeze is never installed in that case.
+    YieldedAtStartup,
 }
 
 /// Result of one full install attempt: the two corrections degrade
@@ -84,6 +93,35 @@ static FREEZE_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// Fractional-millisecond accumulator. Shared with nothing but the hook
 /// callback: an uncontended lock, once per game frame.
 static IGT_FIX: Mutex<IgtFix> = Mutex::new(IgtFix::new());
+
+/// Set while another IGT tool's detour is stacked on our hook site (see
+/// [`watch_and_yield`]). While set, the callback passes through so the other
+/// tool's correction, not ours, writes the timer. The watchdog tracks it
+/// dynamically, so removing that tool clears the flag and resumes ours.
+static YIELD: AtomicBool = AtomicBool::new(false);
+
+/// Width of the detour region ilhook patches: `Hooker`'s `jmp_inst_size` is
+/// always 14 (a `JmpBack` writes either a 5-byte `E9 rel32` when the
+/// trampoline is within +/-2GB, or a 14-byte `FF 25 <abs64>` otherwise). We
+/// capture the whole 14-byte region so the signature also distinguishes two
+/// `FF 25` detours, whose first 5 bytes are identical and differ only in the
+/// absolute address that follows.
+const DETOUR_SIG_LEN: usize = 14;
+
+/// The bytes of the detour we wrote at the hook site, captured right after
+/// installing. The watchdog compares the live site against this to tell when
+/// another tool has stacked its own detour on top of ours.
+static DETOUR_SIG: Mutex<[u8; DETOUR_SIG_LEN]> = Mutex::new([0u8; DETOUR_SIG_LEN]);
+
+/// True if SoulSplitter's `soulmods.dll` is already loaded in this process.
+/// Used to yield at startup when LiveSplit connected before the game loaded
+/// (the reverse of the usual order); the runtime watchdog covers the usual
+/// order, where soulmods arrives later.
+fn soulmods_present() -> bool {
+    // GetModuleHandleW takes no reference on the module; a non-null handle
+    // just means it is currently mapped into the process.
+    unsafe { GetModuleHandleW(w!("soulmods.dll")).is_ok() }
+}
 
 /// Base address and image size of the main module (`eldenring.exe`), or
 /// `None` if querying the module info fails.
@@ -207,6 +245,22 @@ fn install_hook(mem: &[u8], regions: &[(usize, usize)], base: usize) -> HookOutc
             // Never unhooked: dropping the HookPoint would unpatch the site
             // while the game may be executing it.
             std::mem::forget(hook);
+            // Record the detour ilhook just wrote, so the watchdog can detect
+            // when another IGT tool stacks its own detour here (a different
+            // rel32, or a different FF 25 absolute address). Captured
+            // synchronously before the watchdog starts. A tool stacking in the
+            // sub-microsecond window between hook() returning and this read
+            // would poison the baseline, but that needs another tool to inject
+            // and complete its own scan-and-hook inside that gap, which is not
+            // a realistic race.
+            // SAFETY: hook_addr is inside the mapped, now-patched image; this
+            // reads DETOUR_SIG_LEN bytes of mapped .text (align 1). Volatile
+            // because these bytes can be rewritten by another tool outside the
+            // abstract machine.
+            let sig = unsafe { std::ptr::read_volatile(hook_addr as *const [u8; DETOUR_SIG_LEN]) };
+            if let Ok(mut slot) = DETOUR_SIG.lock() {
+                *slot = sig;
+            }
             HookOutcome::Installed { addr: hook_addr }
         }
         Err(e) => HookOutcome::HookFailed(format!("{e:?}")),
@@ -219,6 +273,12 @@ fn install_hook(mem: &[u8], regions: &[(usize, usize)], base: usize) -> HookOutc
 /// At the hook site xmm0 holds the raw frame delta in seconds and xmm1 the
 /// scaled value the game is about to truncate into the timer.
 unsafe extern "win64" fn increment_igt(registers: *mut Registers, _: usize) {
+    // Another IGT tool's detour is stacked on our site (see `watch_and_yield`):
+    // pass through, leaving xmm1 as that tool's callback already set it, so its
+    // correction is the single source of truth this frame.
+    if YIELD.load(Ordering::Relaxed) {
+        return;
+    }
     let slot = FREEZE_SLOT.load(Ordering::Relaxed);
     if slot != 0 {
         // SAFETY: slot points into eldenring.exe's data section, mapped for
@@ -249,9 +309,57 @@ unsafe extern "win64" fn increment_igt(registers: *mut Registers, _: usize) {
     }
 }
 
+/// Watchdog loop: after our hook is installed, another IGT tool (typically
+/// SoulSplitter's soulmods, injected when LiveSplit connects) can stack its
+/// own detour on the same site. We cannot safely unhook from under it, but we
+/// can step aside: while the bytes at the site differ from the detour we
+/// wrote, [`YIELD`] is set and the callback passes through, so that tool's
+/// correction is the single source of truth. It is self-healing: if the tool
+/// is later removed and our detour is restored, the flag clears and our
+/// correction resumes. `log_first_yield` is invoked once, on the first
+/// transition into yielding, for observability. Never returns; the entry
+/// layer runs it on a dedicated low-rate polling thread.
+pub fn watch_and_yield<F: Fn(&str)>(addr: usize, log_first_yield: F) {
+    let baseline = DETOUR_SIG
+        .lock()
+        .map(|g| *g)
+        .unwrap_or([0u8; DETOUR_SIG_LEN]);
+    let mut logged = false;
+    loop {
+        // SAFETY: addr is our hook site inside the mapped image; this reads
+        // DETOUR_SIG_LEN bytes of mapped executable memory (align 1). Volatile
+        // because another tool can rewrite these bytes outside the abstract
+        // machine; a torn read mid-install just resolves on the next poll.
+        let current = unsafe { std::ptr::read_volatile(addr as *const [u8; DETOUR_SIG_LEN]) };
+        let stacked = current != baseline;
+        YIELD.store(stacked, Ordering::Relaxed);
+        if stacked && !logged {
+            log_first_yield(
+                "another IGT hook detected at the site (SoulSplitter/soulmods?); \
+                 yielding to it until it is gone",
+            );
+            logged = true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
 /// Scan the image, arm the freeze, and install the hook. Side-effecting; runs
 /// once via [`OUTCOME`].
 fn compute_install() -> InstallOutcome {
+    // If SoulSplitter's soulmods is already loaded, it corrects IGT at the
+    // same site; do not stack a second hook on it. The runtime watchdog
+    // handles the usual order, where soulmods arrives after us. Trusting
+    // presence => correction: in the rare case soulmods is loaded but has not
+    // hooked (its own scan failed), nobody corrects and the watchdog cannot
+    // rescue us (it only runs once we install); acceptable given soulmods
+    // unwraps its hook and this ordering is itself uncommon.
+    if soulmods_present() {
+        return InstallOutcome {
+            hook: HookOutcome::YieldedAtStartup,
+            freeze: FreezeOutcome::YieldedAtStartup,
+        };
+    }
     let Some((base, size)) = module_base_and_size() else {
         return InstallOutcome {
             hook: HookOutcome::ModuleInfoFailed,

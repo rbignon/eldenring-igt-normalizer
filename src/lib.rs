@@ -20,11 +20,11 @@ mod hook;
 #[cfg(windows)]
 use std::ffi::c_void;
 #[cfg(windows)]
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 #[cfg(windows)]
 use std::io::Write;
 #[cfg(windows)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{HINSTANCE, HMODULE};
@@ -69,6 +69,11 @@ fn describe_hook(outcome: &HookOutcome) -> String {
         HookOutcome::HookFailed(e) => {
             format!("hook install failed ({e}); truncation fix disabled")
         }
+        HookOutcome::YieldedAtStartup => {
+            "SoulSplitter (soulmods) already present; yielding, its IGT correction is the single \
+             source and IgtNormalizer does not hook"
+                .to_string()
+        }
     }
 }
 
@@ -98,6 +103,19 @@ fn describe_freeze(outcome: &FreezeOutcome) -> String {
         FreezeOutcome::ModuleInfoFailed => {
             "could not query the eldenring.exe module; blackscreen freeze disabled".to_string()
         }
+        FreezeOutcome::YieldedAtStartup => {
+            "blackscreen freeze not armed; yielding to SoulSplitter (soulmods) present at startup"
+                .to_string()
+        }
+    }
+}
+
+/// Append one line to the log next to the DLL, best-effort. Used by the yield
+/// watchdog, which fires after the startup log is already written.
+#[cfg(windows)]
+fn append_log(path: &Path, line: &str) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
     }
 }
 
@@ -117,12 +135,24 @@ fn write_log(hmodule: HINSTANCE, outcome: &InstallOutcome) {
     let _ = writeln!(file, "{}", describe_freeze(&outcome.freeze));
 }
 
-/// Worker body: install the hook, then log the outcome. Runs on a spawned
-/// thread so no scan or file I/O happens under the Windows loader lock.
+/// Worker body: install the hook, log the outcome, then (if we hooked) run the
+/// yield watchdog for the process lifetime so a later-injected IGT tool
+/// (SoulSplitter's soulmods) makes us step aside. Runs on a spawned thread so
+/// no scan or file I/O happens under the Windows loader lock.
 #[cfg(windows)]
 fn run(hmodule: HINSTANCE) {
     let outcome = hook::install();
     write_log(hmodule, &outcome);
+    if let HookOutcome::Installed { addr } = outcome.hook {
+        let log_path = dll_directory(hmodule).map(|dir| dir.join("IgtNormalizer.log"));
+        // Blocks for the process lifetime; this worker thread has nothing left
+        // to do, so run it here instead of spawning another.
+        hook::watch_and_yield(addr, |line| {
+            if let Some(path) = &log_path {
+                append_log(path, line);
+            }
+        });
+    }
 }
 
 /// DLL entry point. On process attach, spawn the worker thread and return

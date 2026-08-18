@@ -68,15 +68,39 @@ disabled, exactly like every other DLL mod.
 
 ## Compatibility
 
-Do NOT load IgtNormalizer together with another tool that corrects IGT at the
-same site: SoulSplitter's soulmods, or the SpeedFog racing mod (whose builds
-embed this same correction). Two corrections would fight over the same
-increment. When another tool got there first, IgtNormalizer detects the
-modified site and refuses to hook (see the table below), but do not rely on
-the order of two mod loaders racing each other.
+### LiveSplit + SoulSplitter
 
-Reading tools (LiveSplit with SoulSplitter as a *reader*, hunt counters) are
-unaffected; they will simply read the normalized timer.
+The common Elden Ring timing setup, LiveSplit with the SoulSplitter component,
+provides both of the same corrections: `soulmods.dll` (which it injects) applies
+the truncation fix by hooking the exact same instruction as us, and
+SoulSplitter's own component holds the game timer during blackscreen fades by
+writing IGT back to memory (the same freeze, done from outside the hook). So
+yielding to SoulSplitter drops nothing: a player gets both fixes either way.
+IgtNormalizer detects SoulSplitter and steps aside so only one correction is
+ever active, which means you can safely bundle IgtNormalizer in a seed and let
+each player choose whether to run SoulSplitter:
+
+- **SoulSplitter already running when the game starts:** IgtNormalizer sees
+  `soulmods.dll` loaded and does not hook at all (log: "yielding, its IGT
+  correction is the single source").
+- **You connect LiveSplit later, mid-session:** IgtNormalizer is already
+  hooked, but a background watchdog notices soulmods stack its detour on the
+  site (within a couple of seconds) and switches our hook to pass-through, so
+  soulmods becomes the single source. It is self-healing: disconnect
+  SoulSplitter and IgtNormalizer resumes on its own.
+
+One caveat we cannot remove: in that second case, soulmods physically stacks
+its detour on top of ours (we cannot safely unhook while the game runs). Both
+compute the identical corrected value, so the timer stays correct, but two
+stacked detours on one instruction is an unsupported configuration. If you know
+in advance you will always run SoulSplitter, prefer not to also load
+IgtNormalizer.
+
+Do NOT load IgtNormalizer together with the SpeedFog racing mod, whose builds
+embed this same correction with no mutual detection.
+
+Pure reading tools (LiveSplit with an autosplitter that only reads memory, hunt
+counters) are unaffected; they simply read the normalized timer.
 
 ## When something is off (log lines)
 
@@ -92,6 +116,8 @@ Every failure degrades gracefully rather than blocking the game:
 | `CSMenuManImp locator matched more than once ...` | Ambiguous locator | Same as above |
 | `game file version X.Y predates the 2.2 layout ...` | Pre-DLC build | Truncation fix only |
 | `could not read the game's file version ...` | VERSIONINFO unreadable | Truncation fix only |
+| `SoulSplitter (soulmods) already present; yielding ...` | SoulSplitter was running before the game loaded | IgtNormalizer does not hook; soulmods corrects IGT |
+| `another IGT hook detected at the site ...; yielding ...` | SoulSplitter connected after the game started | IgtNormalizer switches to pass-through; soulmods corrects IGT (auto-resumes if it leaves) |
 
 The freeze's version gate is open-ended upward: on a future game patch the
 freeze stays armed. If a patch ever moves the screen-state field, the freeze
@@ -103,24 +129,33 @@ patch misbehaves before an update ships.
 
 At startup, on a background thread:
 
-1. Scan the executable sections of `eldenring.exe` for SoulSplitter's
+1. If SoulSplitter's `soulmods.dll` is already loaded, stop here and do not
+   hook: it is already correcting IGT (the reverse-order case).
+2. Scan the executable sections of `eldenring.exe` for SoulSplitter's
    "increment IGT" pattern, which ends exactly on the `mulss` instruction
    that scales the raw frame delta. Refuse to proceed unless the match is
    unique.
-2. Scan for SoulSplitter's CSMenuManImp locator (`mov rcx, [rip+disp32]`
+3. Scan for SoulSplitter's CSMenuManImp locator (`mov rcx, [rip+disp32]`
    anchored by the instructions that follow) and resolve the displacement to
    the static pointer slot. Read the exe's file version; 2.2+ (app 1.12+,
    the DLC layout) puts the screen state at `CSMenuManImp + 0x730` and the
    fade flag word at `+0x18`.
-3. Install an [ilhook](https://docs.rs/ilhook) `JmpBack` hook right after
+4. Install an [ilhook](https://docs.rs/ilhook) `JmpBack` hook right after
    the `mulss`. At that point `xmm0` holds the raw frame delta in seconds
    and `xmm1` the scaled value the game is about to truncate. The callback
    overwrites `xmm1` with the accumulator's whole-millisecond output, or
    with `0.0` while a blackscreen fade is active (screen state `0` = in
    game, fade flags bit0 set, bit8 clear, bit16 set). The game's own
    truncating cast then loses nothing.
+5. Record the bytes of the detour just written, and keep a low-rate watchdog
+   comparing the live hook site against them. If another IGT tool (soulmods,
+   injected when LiveSplit connects later) stacks its own detour on the site,
+   the callback switches to pass-through so that tool is the single source;
+   it resumes automatically if the tool leaves.
 
-The hook stays installed for the process lifetime.
+The hook stays installed for the process lifetime (it is only ever bypassed,
+never removed: unhooking a site the game may be executing, or that another
+tool has since stacked on, is never safe).
 
 ## Antivirus false positives
 
