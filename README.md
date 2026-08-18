@@ -86,15 +86,22 @@ each player choose whether to run SoulSplitter:
 - **You connect LiveSplit later, mid-session:** IgtNormalizer is already
   hooked, but a background watchdog notices soulmods stack its detour on the
   site (within a couple of seconds) and switches our hook to pass-through, so
-  soulmods becomes the single source. It is self-healing: disconnect
-  SoulSplitter and IgtNormalizer resumes on its own.
+  soulmods becomes the single source.
 
-One caveat we cannot remove: in that second case, soulmods physically stacks
-its detour on top of ours (we cannot safely unhook while the game runs). Both
-compute the identical corrected value, so the timer stays correct, but two
-stacked detours on one instruction is an unsupported configuration. If you know
-in advance you will always run SoulSplitter, prefer not to also load
-IgtNormalizer.
+Once SoulSplitter has connected, its correction stays for the rest of the game
+session: soulmods is injected into the game process (not LiveSplit's) and never
+unhooks, so closing LiveSplit does not remove it. IgtNormalizer therefore stays
+in pass-through until you restart the game, and IGT keeps being corrected by the
+still-live soulmods hook the whole time (no loss of fairness). The watchdog can
+resume on its own only if the other tool actually unhooks and restores our
+detour, which SoulSplitter does not do; expect no "resuming" log after merely
+closing LiveSplit.
+
+One caveat we cannot remove: soulmods physically stacks its detour on top of
+ours (we cannot safely unhook while the game runs). Both compute the identical
+corrected value, so the timer stays correct, but two stacked detours on one
+instruction is an unsupported configuration. If you know in advance you will
+always run SoulSplitter, prefer not to also load IgtNormalizer.
 
 Do NOT load IgtNormalizer together with the SpeedFog racing mod, whose builds
 embed this same correction with no mutual detection.
@@ -119,7 +126,7 @@ Every failure degrades gracefully rather than blocking the game:
 | `SoulSplitter (soulmods) already present; yielding ...` | soulmods was already injected when the game loaded (rare; it is normally injected after launch) | IgtNormalizer does not hook; soulmods corrects IGT |
 | `SoulSplitter (soulmods.dll) detected in the game process` | SoulSplitter connected and injected soulmods (diagnostic; logged once) | Informational; a yield line follows if it stacks on our site |
 | `another IGT hook stacked on the site; yielding ...` | soulmods stacked its detour after the game started | IgtNormalizer switches to pass-through; soulmods corrects IGT |
-| `hook site restored to ours; resuming IGT correction` | soulmods was removed (SoulSplitter disconnected) and our detour is intact again | IgtNormalizer resumes correcting IGT |
+| `hook site restored to ours; resuming IGT correction` | Another tool that had stacked here cleanly unhooked and restored our detour (rare; SoulSplitter/soulmods never unhooks, so this does not fire on merely closing LiveSplit) | IgtNormalizer resumes correcting IGT |
 
 The freeze's version gate is open-ended upward: on a future game patch the
 freeze stays armed. If a patch ever moves the screen-state field, the freeze
